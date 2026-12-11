@@ -65,6 +65,7 @@ class CreateAmendPartnerIncomeISpec extends IntegrationBaseSpec {
 
             val response: WSResponse = await(request().put(fullMtdJson))
             response.status shouldBe expectedStatus
+            response.header("X-CorrelationId").nonEmpty shouldBe true
           }
         }
 

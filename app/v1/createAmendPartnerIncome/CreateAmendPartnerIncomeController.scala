@@ -34,7 +34,7 @@ class CreateAmendPartnerIncomeController @Inject() (val authService: EnrolmentsA
                                                     service: CreateAmendPartnerIncomeService,
                                                     auditService: AuditService,
                                                     validatorFactory: CreateAmendPartnerIncomeValidatorFactory,
-                                                    idGenerator: IdGenerator)(implicit appConfig: AppConfig, ec: ExecutionContext)
+                                                    val idGenerator: IdGenerator)(implicit appConfig: AppConfig, ec: ExecutionContext)
     extends AuthorisedController(cc) {
 
   val endpointName: String = "create-amend-partner-income"
