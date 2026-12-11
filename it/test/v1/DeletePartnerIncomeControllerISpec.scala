@@ -87,6 +87,7 @@ class DeletePartnerIncomeControllerISpec extends IntegrationBaseSpec {
 
             val response: WSResponse = await(request().delete())
             response.status shouldBe expectedStatus
+            response.header("X-CorrelationId").nonEmpty shouldBe true
           }
         }
 
