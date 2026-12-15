@@ -21,13 +21,17 @@ import api.controllers.RequestContext.CorrelationIdKey
 import api.models.errors.*
 import api.utils.{MockIdGenerator, UnitSpec}
 import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.util.ByteString
 import org.scalatest.Inside
 import org.scalatestplus.play.guice.GuiceOneAppPerSuite
 import play.api.http.{HttpConfiguration, HttpErrorHandler, HttpFilters}
+import play.api.libs.streams.Accumulator
 import play.api.mvc.*
 import play.api.routing.Router
 import play.api.test.FakeRequest
 import play.api.test.Helpers.*
+
+import scala.concurrent.Future
 
 class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockAppConfig with MockIdGenerator with GuiceOneAppPerSuite {
   test =>
@@ -124,8 +128,10 @@ class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockApp
 
       private val request = buildRequest("/v1")
 
-      inside(requestHandler.routeRequest(request)) { case Some(action: EssentialAction) =>
-        val result = action.apply(request)
+      inside(requestHandler.handlerForRequest(request)) { case (updatedRequest: RequestHeader, ea: EssentialAction) =>
+        updatedRequest.attrs.get(CorrelationIdKey) shouldBe Some(correlationId)
+
+        val result: Accumulator[ByteString, Result] = ea.apply(updatedRequest)
 
         status(result) shouldBe NOT_ACCEPTABLE
         header("X-CorrelationId", result) shouldBe Some(correlationId)
@@ -140,8 +146,10 @@ class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockApp
       val maybeAcceptHeader: Option[String] = Some("application/vnd.hmrc.5.0+json")
 
       private val request = buildRequest("/v1")
-      inside(requestHandler.routeRequest(request)) { case Some(action: EssentialAction) =>
-        val result = action.apply(request)
+      inside(requestHandler.handlerForRequest(request)) { case (updatedRequest: RequestHeader, ea: EssentialAction) =>
+        updatedRequest.attrs.get(CorrelationIdKey) shouldBe Some(correlationId)
+
+        val result: Accumulator[ByteString, Result] = ea.apply(updatedRequest)
 
         status(result) shouldBe NOT_FOUND
         header("X-CorrelationId", result) shouldBe Some(correlationId)
@@ -167,7 +175,7 @@ class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockApp
   }
 
   "Attaching correlation ID to the request attribute" should {
-    "store the generated correlation ID to the request before routing" in new Test {
+    "attach the generated correlation ID to the returned RequestHeader and pass it to routing" in new Test {
       val maybeAcceptHeader: Option[String] = Some("application/vnd.hmrc.1.0+json")
 
       private val capturingRouter = Router.from { case req @ GET(p"/v1") =>
@@ -182,7 +190,29 @@ class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockApp
 
       MockedAppConfig.endpointsEnabled(Version1).returns(true).anyNumberOfTimes()
 
-      requestHandler.routeRequest(buildRequest("/v1")) shouldBe Some(V1Handler)
+      val (updatedRequest, handler): (RequestHeader, Handler) = requestHandler.handlerForRequest(buildRequest("/v1"))
+
+      updatedRequest.attrs.get(CorrelationIdKey) shouldBe Some(correlationId)
+      handler shouldBe V1Handler
+    }
+
+    "pass the request with CorrelationIdKey attached to the errorHandler when route is not found" in new Test {
+      val maybeAcceptHeader: Option[String] = Some("application/vnd.hmrc.1.0+json")
+
+      MockedAppConfig.endpointsEnabled(Version1).returns(true).anyNumberOfTimes()
+
+      (errorHandler.onClientError: (RequestHeader, Int, String) => Future[Result])
+        .expects(*, *, *)
+        .onCall { (req: RequestHeader, statusCode: Int, _: String) =>
+          statusCode shouldBe NOT_FOUND
+          req.attrs.get(CorrelationIdKey) shouldBe Some(correlationId)
+          Future.successful(Results.NotFound)
+        }
+
+      inside(requestHandler.handlerForRequest(buildRequest("/v1/unknown"))) { case (updatedRequest: RequestHeader, ea: EssentialAction) =>
+        val result: Accumulator[ByteString, Result] = ea.apply(updatedRequest)
+        status(result) shouldBe NOT_FOUND
+      }
     }
   }
 
@@ -192,9 +222,10 @@ class VersionRoutingRequestHandlerSpec extends UnitSpec with Inside with MockApp
 
     protected val correlationId: String = "test-correlation-id"
 
-    private val httpConfiguration = HttpConfiguration("context")
-    private val errorHandler      = mock[HttpErrorHandler]
-    private val filters           = mock[HttpFilters]
+    private val httpConfiguration: HttpConfiguration = HttpConfiguration("context")
+    private val filters: HttpFilters                 = mock[HttpFilters]
+
+    protected val errorHandler: HttpErrorHandler = mock[HttpErrorHandler]
 
     (() => filters.filters).stubs().returns(Nil)
 
